@@ -1086,6 +1086,57 @@ def collect_containerd(
     else:
         log.append("INFO: crictl not found in PATH; skipping CRI listing")
 
+    crio_conf = Path("/etc/crio/crio.conf.d")
+    if crio_conf.is_dir():
+        copy_file_tree(log, aw, crio_conf, f"{arc_dir}/crio.conf.d")
+
+    # Matched by exe rather than comm, since comm truncates to "containerd-shim"
+    # and would also match runc shims. Selecting PIDs keeps unrelated command
+    # lines out of the archive.
+    shim_pids = []
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            exe = os.readlink(proc / "exe")
+        except OSError:
+            continue
+        if os.path.basename(exe).startswith("containerd-shim-edera"):
+            shim_pids.append(proc.name)
+    if shim_pids:
+        run_and_write(
+            log,
+            aw,
+            f"{arc_dir}/shim_processes.txt",
+            [
+                "ps",
+                "-o",
+                "pid,ppid,etime,time,pcpu,rss,args",
+                "-p",
+                ",".join(shim_pids),
+            ],
+            timeout_s=15.0,
+        )
+    else:
+        log.append("INFO: no containerd-shim-edera processes running")
+
+    scratch = Path("/var/lib/edera/protect/tmp")
+    if scratch.is_dir():
+        run_and_write(
+            log,
+            aw,
+            f"{arc_dir}/shim_scratch_usage.txt",
+            ["du", "-h", "-d", "1", str(scratch)],
+            timeout_s=60.0,
+        )
+    run_and_write(
+        log,
+        aw,
+        f"{arc_dir}/protect_state_listing.txt",
+        ["ls", "-la", "/var/lib/edera/protect"],
+        timeout_s=15.0,
+    )
+
 
 # ------------------------ high-level collection ------------------------
 
@@ -1177,35 +1228,54 @@ def collect_all(
                 # Edera services, deprecated but may still be present on older
                 # hosts
                 "protect-orchestrator.service",
+                # Edera ttrpc events sink for the shim under CRI-O
+                "edera-shim-events.service",
                 # Non-Edera services, specific to Kubernetes
                 "containerd.service",
+                "crio.service",
                 "kubelet.service",
             ]
-            for service in services:
-                arc = (
-                    f"{top_name}/systemd-journal-unit-{service}.export.zst"
-                    if use_zstd
-                    else f"{top_name}/systemd-journal-unit-{service}.export"
+            # A node that crashed and rebooted has the relevant logs in the
+            # previous boot, which only a persistent journal keeps.
+            boots = [("-0", "")]
+            try:
+                r = run_with_timeout(
+                    ["journalctl", "--list-boots", "-q", "--no-pager"], timeout_s=30.0
                 )
-                run_and_write(
-                    log,
-                    aw,
-                    arc,
-                    [
-                        "journalctl",
-                        "--system",
-                        "-n",
-                        "10000",
-                        "-b",
-                        "-0",
-                        "-u",
-                        service,
-                        "--output=export",
-                    ],
-                    pipe_zstd=use_zstd,
-                    zstd_level=13,
-                    timeout_s=120.0,
-                )
+                if r.rc == 0 and len(r.stdout.splitlines()) > 1:
+                    boots.append(("-1", "-boot1"))
+                else:
+                    log.append(
+                        "INFO: no previous boot in journal; skipping boot1 unit logs"
+                    )
+            except Exception as e:
+                log.append(f"FAIL: journalctl --list-boots: {e}")
+            for boot, suffix in boots:
+                for service in services:
+                    arc = (
+                        f"{top_name}/systemd-journal-unit-{service}{suffix}.export.zst"
+                        if use_zstd
+                        else f"{top_name}/systemd-journal-unit-{service}{suffix}.export"
+                    )
+                    run_and_write(
+                        log,
+                        aw,
+                        arc,
+                        [
+                            "journalctl",
+                            "--system",
+                            "-n",
+                            "10000",
+                            "-b",
+                            boot,
+                            "-u",
+                            service,
+                            "--output=export",
+                        ],
+                        pipe_zstd=use_zstd,
+                        zstd_level=13,
+                        timeout_s=120.0,
+                    )
         else:
             log.append("SKIP: systemd unit journal skipped at user request")
     else:

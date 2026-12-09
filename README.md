@@ -40,7 +40,10 @@ The archive may include:
 - Edera Protect daemon configuration (`/var/lib/edera/protect/daemon.toml`)
 - Edera Protect zone list and per-zone logs (`protect-ctl zone list`, `protect-ctl zone logs`)
 - containerd/containerd-shim state: shim daemon log (`/tmp/edera-shim-daemon.log`),
-  containerd config, and a live snapshot of containers/tasks (`ctr`, `crictl`)
+  containerd and CRI-O config, a live snapshot of containers/tasks (`ctr`, `crictl`),
+  running shim processes (`ps`), and shim scratch disk use (`du /var/lib/edera/protect/tmp`)
+- systemd journal for Edera, containerd, CRI-O and kubelet units, for the current
+  boot and, if the journal keeps it, the previous boot
 
 **Please inspect the ZIP contents yourself** to ensure you are comfortable
 with the data before sending it to Edera. You can open it with any ZIP tool.
